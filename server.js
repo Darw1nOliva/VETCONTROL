@@ -574,7 +574,7 @@ app.post('/api/mascotas', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION,
   }
 });
 
-aapp.get('/api/mascotas/:id/historial', requireAuth, async (req, res) => {
+app.get('/api/mascotas/:id/historial', requireAuth, async (req, res) => {
   const mascotaID = Number(req.params.id);
   if (!Number.isInteger(mascotaID) || mascotaID <= 0) {
     return res.status(400).json({ ok: false, error: 'ID de mascota inválido.' });
