@@ -1,0 +1,20 @@
+# Variables de entorno reales con credenciales (NUNCA subir a GitHub)
+.env
+.env.local
+.env.*.local
+
+# Dependencias de Node.js
+node_modules/
+npm-debug.log*
+
+# Respaldos locales de base de datos con datos reales de pacientes
+*.sql.gz
+*.dump
+backups/
+
+# Archivos de sistema operativo y editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
