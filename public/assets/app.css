@@ -287,6 +287,17 @@ body {
   padding-top: 0.65rem;
   margin-top: 0.25rem;
 }
+.service-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.service-row {
+  display: grid;
+  grid-template-columns: 1fr 5.5rem auto;
+  gap: 0.5rem;
+  align-items: center;
+}
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
 th {
@@ -312,8 +323,8 @@ td {
   font-weight: 600;
 }
 .badge-pen { background: var(--amber-100); color: var(--amber-800); }
-.badge-ate { background: var(--vet-100); color: var(--vet-700); }
-.badge-can { background: var(--rose-50); color: var(--rose-700); }
+.badge-ate, .badge-nor { background: var(--vet-100); color: var(--vet-700); }
+.badge-can, .badge-anu { background: var(--rose-50); color: var(--rose-700); }
 
 .toast-box {
   position: fixed;
@@ -335,4 +346,67 @@ td {
 @media (max-width: 768px) {
   .app-shell { flex-direction: column; }
   .sidebar { width: 100%; }
+}
+/* Modal Expediente Clínico */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 60;
+}
+.modal-card {
+  background: #ffffff;
+  border-radius: 0.9rem;
+  width: 100%;
+  max-width: 58rem;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.modal-header {
+  background: var(--slate-900);
+  color: #ffffff;
+  padding: 1rem 1.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.modal-header h3 { font-size: 1.05rem; font-weight: 700; }
+.modal-sub { font-size: 0.78rem; color: var(--vet-400); }
+.modal-body {
+  padding: 1.25rem 1.35rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+.ficha-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  background: var(--slate-50);
+  border: 1px solid var(--slate-200);
+  border-radius: 0.7rem;
+  padding: 0.9rem;
+}
+.ficha-item span {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--slate-500);
+}
+.ficha-item strong {
+  font-size: 0.86rem;
+  color: var(--slate-900);
+}
+.search-input-compact {
+  max-width: 18rem;
 }
