@@ -412,4 +412,4 @@ pm2 restart vetcontrol-api
 
 > Contraseña temporal: Vet123*
 
-Al ingresar por primera vez en [https://vetcontrol.serviciosmts.com](https://vetcontrol.serviciosmts.com), ve a la sección Cambiar Contraseña para reemplazar esta clave temporal por una definitiva
+Al ingresar por primera vez en [https://www.midominio.com](https://www.midominio.com), ve a la sección Cambiar Contraseña para reemplazar esta clave temporal por una definitiva
