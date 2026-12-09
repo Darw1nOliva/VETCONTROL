@@ -14,11 +14,8 @@ if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
 }
 
 const app = express();
-
-// Confiar en el proxy inverso local (Nginx)
 app.set('trust proxy', 1);
 
-// Lista blanca de Hosts permitidos desde .env
 const ALLOWED_HOSTS = new Set(
   (process.env.ALLOWED_HOSTS || 'vetcontrol.serviciosmts.com,localhost,127.0.0.1')
     .split(',')
@@ -26,7 +23,6 @@ const ALLOWED_HOSTS = new Set(
     .filter(Boolean)
 );
 
-// Middleware de validación estricta de Host (bloquea acceso por IP directa o Host spoofing)
 app.use((req, res, next) => {
   const rawHost = (req.headers.host || '').split(':')[0].trim().toLowerCase();
   if (!rawHost || !ALLOWED_HOSTS.has(rawHost)) {
@@ -35,7 +31,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Helper para obtener IP real del cliente detrás de Cloudflare + Nginx
 function getClientIP(req) {
   const cfIP = req.headers['cf-connecting-ip'];
   if (typeof cfIP === 'string' && cfIP.trim()) {
@@ -44,7 +39,6 @@ function getClientIP(req) {
   return (req.ip || '127.0.0.1').slice(0, 45);
 }
 
-// 1. Cabeceras de seguridad HTTP con CSP estricta
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -65,7 +59,6 @@ app.use(helmet({
 
 app.use(express.json({ limit: '50kb' }));
 
-// 2. Pool de conexiones MySQL
 const pool = mysql.createPool({
   host: process.env.DB_HOST || '127.0.0.1',
   port: Number(process.env.DB_PORT || 3306),
@@ -76,7 +69,6 @@ const pool = mysql.createPool({
   connectionLimit: 10
 });
 
-// 3. Sesiones persistentes en MySQL con cookie HTTPOnly + Secure
 const sessionStore = new MySQLStore({
   expiration: 1000 * 60 * 60 * 8,
   createDatabaseTable: true
@@ -96,17 +88,14 @@ app.use(session({
   }
 }));
 
-// Servir archivos estáticos desde /public
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Roles del sistema (Tabla Rol)
 const ROLES = Object.freeze({
   ADMIN: 1,
   RECEPCION: 2,
   VETERINARIO: 3
 });
 
-// Limitador contra fuerza bruta en login usando IP real de Cloudflare
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -118,7 +107,6 @@ const loginLimiter = rateLimit({
 
 const DUMMY_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8.6A/7j2g2dK8m2n1p9q0r3s4t5u6v';
 
-// Middlewares de Autenticación y RBAC
 function requireAuth(req, res, next) {
   if (!req.session || !req.session.user) {
     return res.status(401).json({ ok: false, error: 'No autenticado. Inicie sesión.' });
@@ -247,7 +235,7 @@ app.get('/api/bitacora', requireAuth, requireRole(ROLES.ADMIN), async (req, res)
 });
 
 // ============================================================================
-// MÓDULOS 2, 4, 5: CATÁLOGOS Y PANEL PRINCIPAL
+// CATÁLOGOS, DASHBOARD Y REPORTES
 // ============================================================================
 
 app.get('/api/catalogos', requireAuth, async (req, res) => {
@@ -272,13 +260,26 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
   try {
     const [[citasHoy], [vacunasVencer], [ingresosMes]] = await Promise.all([
       pool.query('SELECT * FROM vwCitasDelDia'),
-      pool.query('SELECT * FROM vwVacunasPorVencer LIMIT 20'),
+      pool.query('SELECT * FROM vwVacunasPorVencer LIMIT 25'),
       pool.query('SELECT * FROM vwIngresosMes LIMIT 6')
     ]);
     res.json({ ok: true, citasHoy, vacunasVencer, ingresosMes });
   } catch (err) {
     console.error(err);
     res.status(500).json({ ok: false, error: 'Error al cargar panel principal.' });
+  }
+});
+
+app.get('/api/reportes', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION), async (req, res) => {
+  try {
+    const [[ingresosMes], [ingresosServicio]] = await Promise.all([
+      pool.query('SELECT * FROM vwIngresosMes LIMIT 12'),
+      pool.query('SELECT * FROM vwIngresosServicio LIMIT 25')
+    ]);
+    res.json({ ok: true, ingresosMes, ingresosServicio });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ ok: false, error: 'Error al cargar reportes.' });
   }
 });
 
@@ -297,7 +298,7 @@ app.get('/api/clientes', requireAuth, async (req, res) => {
       );
       return res.json({ ok: true, data: rows });
     }
-    const [rows] = await pool.query('SELECT * FROM Cliente WHERE Activo = 1 ORDER BY ClienteID DESC LIMIT 50');
+    const [rows] = await pool.query('SELECT * FROM Cliente WHERE Activo = 1 ORDER BY ClienteID DESC LIMIT 60');
     res.json({ ok: true, data: rows });
   } catch (err) {
     console.error(err);
@@ -509,11 +510,11 @@ app.patch('/api/citas/:id/cancelar', requireAuth, requireRole(ROLES.ADMIN, ROLES
 });
 
 // ============================================================================
-// MÓDULO 7 Y 8: ATENCIÓN CLÍNICA Y COBROS
+// MÓDULO 7 Y 8: ATENCIÓN CLÍNICA, VACUNAS, RECETAS Y COBROS
 // ============================================================================
 
 app.post('/api/atenciones', requireAuth, requireRole(ROLES.ADMIN, ROLES.VETERINARIO), async (req, res) => {
-  const { CitaID, Peso, Temperatura, Sintomas, Diagnostico, Tratamiento, Observaciones, Servicios } = req.body || {};
+  const { CitaID, Peso, Temperatura, Sintomas, Diagnostico, Tratamiento, Observaciones, Servicios, Vacuna, Receta } = req.body || {};
   if (!Number.isInteger(Number(CitaID)) || typeof Diagnostico !== 'string' || !Diagnostico.trim() || !Array.isArray(Servicios) || Servicios.length === 0) {
     return res.status(400).json({ ok: false, error: 'Diagnóstico y al menos un servicio aplicado son obligatorios.' });
   }
@@ -521,6 +522,12 @@ app.post('/api/atenciones', requireAuth, requireRole(ROLES.ADMIN, ROLES.VETERINA
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const [[citaRow]] = await conn.query('SELECT MascotaID FROM Cita WHERE CitaID = ? AND Estado = "PEN"', [Number(CitaID)]);
+    if (!citaRow) {
+      throw new Error('La cita seleccionada no existe o ya fue atendida/cancelada.');
+    }
+
     const [result] = await conn.query(
       `INSERT INTO Atencion (CitaID, Fecha, Peso, Temperatura, Sintomas, Diagnostico, Tratamiento, Observaciones, UsuarioIngresa)
        VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, ?)`,
@@ -545,6 +552,41 @@ app.post('/api/atenciones', requireAuth, requireRole(ROLES.ADMIN, ROLES.VETERINA
       await conn.query(
         'INSERT INTO AtencionDet (AtencionID, Renglon, ServicioID, Precio, Cantidad) VALUES (?, ?, ?, ?, ?)',
         [atencionID, renglon++, Number(item.ServicioID), srv.Precio, cantidad]
+      );
+    }
+
+    if (Peso !== undefined && Peso !== '' && Peso !== null) {
+      await conn.query('UPDATE Mascota SET Peso = ? WHERE MascotaID = ?', [Number(Peso), citaRow.MascotaID]);
+    }
+
+    // Registro opcional de vacuna aplicada
+    if (Vacuna && Number(Vacuna.VacunaID) > 0) {
+      const [[vacInfo]] = await conn.query('SELECT IntervaloDias FROM Vacuna WHERE VacunaID = ?', [Number(Vacuna.VacunaID)]);
+      const dias = vacInfo?.IntervaloDias ? Number(vacInfo.IntervaloDias) : null;
+      await conn.query(
+        `INSERT INTO Vacunacion (AtencionID, MascotaID, VacunaID, Lote, FechaAplicacion, ProximaDosis)
+         VALUES (?, ?, ?, ?, CURDATE(), ${dias ? 'DATE_ADD(CURDATE(), INTERVAL ? DAY)' : 'NULL'})`,
+        dias
+          ? [atencionID, citaRow.MascotaID, Number(Vacuna.VacunaID), Vacuna.Lote ? String(Vacuna.Lote).trim().slice(0, 30) : null, dias]
+          : [atencionID, citaRow.MascotaID, Number(Vacuna.VacunaID), Vacuna.Lote ? String(Vacuna.Lote).trim().slice(0, 30) : null]
+      );
+    }
+
+    // Registro opcional de receta médica
+    if (Receta && typeof Receta.Medicamento === 'string' && Receta.Medicamento.trim()) {
+      const [recRes] = await conn.query(
+        'INSERT INTO Receta (AtencionID, Fecha, Indicaciones) VALUES (?, NOW(), ?)',
+        [atencionID, Receta.Indicaciones ? String(Receta.Indicaciones).trim().slice(0, 255) : null]
+      );
+      await conn.query(
+        'INSERT INTO RecetaDet (RecetaID, Renglon, Medicamento, Dosis, Frecuencia, Duracion) VALUES (?, 1, ?, ?, ?, ?)',
+        [
+          recRes.insertId,
+          Receta.Medicamento.trim().slice(0, 80),
+          String(Receta.Dosis || 'Según indicación').trim().slice(0, 50),
+          String(Receta.Frecuencia || 'Cada 12 horas').trim().slice(0, 50),
+          Receta.Duracion ? String(Receta.Duracion).trim().slice(0, 50) : null
+        ]
       );
     }
 
@@ -591,7 +633,6 @@ app.post('/api/pagos', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION), a
   }
 });
 
-// Fallback SPA para rutas web no-API
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) {
     return res.status(404).json({ ok: false, error: 'Endpoint no encontrado.' });
@@ -599,7 +640,6 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Manejador global de errores
 app.use((err, req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ ok: false, error: 'JSON malformado.' });
@@ -613,3 +653,4 @@ const PORT = Number(process.env.PORT || 3000);
 app.listen(PORT, HOST, () => {
   console.log(`VETCONTROL API escuchando en http://${HOST}:${PORT} (Dominio: ${process.env.APP_DOMAIN})`);
 });
+

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VETCONTROL | Clínica Veterinaria Patitas Felices</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+
+  <!-- PANTALLA DE LOGIN SEGURO -->
+  <div id="loginScreen" class="login-wrapper">
+    <div class="login-card">
+      <div class="login-header">
+        <div class="login-icon" aria-hidden="true">
+          <svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <h1>VETCONTROL</h1>
+        <p>Clínica Veterinaria Patitas Felices • Acceso Restringido</p>
+      </div>
+
+      <form id="loginForm" class="login-form" novalidate>
+        <div id="loginError" class="alert-error hidden" role="alert"></div>
+
+        <div class="form-group">
+          <label for="loginUsuarioID">Usuario (UsuarioID)</label>
+          <input id="loginUsuarioID" type="text" maxlength="16" required autocomplete="username" placeholder="Ej. admin / recepcion1" class="input-control" />
+        </div>
+
+        <div class="form-group">
+          <label for="loginClave">Contraseña</label>
+          <div class="input-wrap">
+            <input id="loginClave" type="password" maxlength="72" required autocomplete="current-password" placeholder="••••••••" class="input-control" />
+            <button type="button" id="togglePassBtn" class="toggle-pass-btn">Ver</button>
+          </div>
+        </div>
+
+        <button type="submit" id="loginSubmitBtn" class="btn-primary btn-full">Iniciar Sesión</button>
+
+        <p class="security-note">
+          Autenticación cifrada (bcrypt) • Sesión HTTPOnly • Auditoría en Bitácora
+        </p>
+      </form>
+    </div>
+  </div>
+
+  <!-- INTERFAZ PRINCIPAL OPERATIVA -->
+  <div id="appShell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-badge">VC</div>
+        <div>
+          <strong class="brand-title">VETCONTROL</strong>
+          <span class="brand-sub">Patitas Felices • SPS</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav">
+        <span class="nav-section">Operación Clínica</span>
+        <button type="button" class="nav-btn active" data-nav="dashboard">Panel Principal</button>
+        <button type="button" class="nav-btn" data-nav="agenda">Agenda de Citas</button>
+        <button type="button" class="nav-btn" data-nav="pacientes">Clientes y Mascotas</button>
+        <button type="button" class="nav-btn" data-nav="atencion">Consulta y Caja</button>
+        <button type="button" class="nav-btn" data-nav="reportes">Reportes Financieros</button>
+
+        <span class="nav-section admin-only hidden" id="adminNavHeader">Administración</span>
+        <button type="button" class="nav-btn admin-only hidden" data-nav="bitacora">Bitácora de Auditoría</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div>BD: <strong>vetcontrol</strong> (MySQL 8)</div>
+        <div>ISV: <strong>15%</strong> • Moneda: <strong>L.</strong></div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div>
+          <h2 id="pageTitle">Panel Principal</h2>
+          <p class="topbar-sub">Clínica Veterinaria Patitas Felices</p>
+        </div>
+
+        <div class="user-box">
+          <div class="user-meta">
+            <span id="activeUserName" class="user-name">—</span>
+            <span id="activeRoleLabel" class="user-role">—</span>
+          </div>
+          <button type="button" id="logoutBtn" class="btn-danger">Cerrar Sesión</button>
+        </div>
+      </header>
+
+      <main id="mainContent" class="content-container"></main>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-box" aria-live="polite"></div>
+
+</body>
+</html>
