@@ -14,7 +14,35 @@ if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
 }
 
 const app = express();
+
+// Confiar en el proxy inverso local (Nginx)
 app.set('trust proxy', 1);
+
+// Lista blanca de Hosts permitidos desde .env
+const ALLOWED_HOSTS = new Set(
+  (process.env.ALLOWED_HOSTS || 'vetcontrol.serviciosmts.com,localhost,127.0.0.1')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+// Middleware de validación estricta de Host (bloquea acceso por IP directa o Host spoofing)
+app.use((req, res, next) => {
+  const rawHost = (req.headers.host || '').split(':')[0].trim().toLowerCase();
+  if (!rawHost || !ALLOWED_HOSTS.has(rawHost)) {
+    return res.status(421).json({ ok: false, error: 'Host no autorizado.' });
+  }
+  next();
+});
+
+// Helper para obtener IP real del cliente detrás de Cloudflare + Nginx
+function getClientIP(req) {
+  const cfIP = req.headers['cf-connecting-ip'];
+  if (typeof cfIP === 'string' && cfIP.trim()) {
+    return cfIP.trim().slice(0, 45);
+  }
+  return (req.ip || '127.0.0.1').slice(0, 45);
+}
 
 // 1. Cabeceras de seguridad HTTP con CSP estricta
 app.use(helmet({
@@ -26,7 +54,7 @@ app.use(helmet({
       fontSrc: ["'self'"],
       imgSrc: ["'self'", "data:"],
       connectSrc: ["'self'"],
-      frameAncestors: ["'none'"],
+      frameAncestors: ["'self'"],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       formAction: ["'self'"]
@@ -48,7 +76,7 @@ const pool = mysql.createPool({
   connectionLimit: 10
 });
 
-// 3. Sesiones persistentes en MySQL con cookie HTTPOnly
+// 3. Sesiones persistentes en MySQL con cookie HTTPOnly + Secure
 const sessionStore = new MySQLStore({
   expiration: 1000 * 60 * 60 * 8,
   createDatabaseTable: true
@@ -63,12 +91,12 @@ app.use(session({
   cookie: {
     httpOnly: true,
     sameSite: 'strict',
-    secure: process.env.COOKIE_SECURE === 'true',
+    secure: process.env.COOKIE_SECURE !== 'false',
     maxAge: 1000 * 60 * 60 * 8
   }
 }));
 
-// Servir archivos estáticos en desarrollo local (en producción lo sirve Nginx)
+// Servir archivos estáticos desde /public
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Roles del sistema (Tabla Rol)
@@ -78,10 +106,11 @@ const ROLES = Object.freeze({
   VETERINARIO: 3
 });
 
-// Limitador contra fuerza bruta en login
+// Limitador contra fuerza bruta en login usando IP real de Cloudflare
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
+  keyGenerator: (req) => getClientIP(req),
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'Demasiados intentos fallidos. Intente nuevamente en 15 minutos.' }
@@ -136,6 +165,7 @@ app.post('/api/login', loginLimiter, async (req, res) => {
   }
 
   const cleanUserID = UsuarioID.trim();
+  const clientIP = getClientIP(req);
 
   try {
     const [rows] = await pool.query(
@@ -165,7 +195,102 @@ app.post('/api/login', loginLimiter, async (req, res) => {
 
       try {
         await pool.query('UPDATE Usuario SET UltimoAcceso = NOW() WHERE UsuarioID = ?', [user.UsuarioID]);
-        await registrarBitacora(pool, user.UsuarioID, 'Inicio de sesion', `Ingreso desde IP ${req.ip}`);  req.session.user = { UsuarioID: user.UsuarioID, RolID: user.RolID, RolNombre: user.RolNombre, Nombre: user.Nombre, Email: user.Email };  res.json({ ok: true, user: req.session.user }); } catch (dbErr) { console.error(dbErr); res.status(500).json({ ok: false, error: 'Error interno al registrar auditoría.' }); } }); } catch (err) { console.error(err); res.status(500).json({ ok: false, error: 'Error interno del servidor.' }); } });  app.get('/api/me', requireAuth, (req, res) => { res.json({ ok: true, user: req.session.user }); });  app.post('/api/logout', requireAuth, async (req, res) => { const uid = req.session.user.UsuarioID; try { await registrarBitacora(pool, uid, 'Cierre de sesion', 'Salida del sistema'); } catch (err) { console.error(err); } req.session.destroy(() => { res.clearCookie('vetcontrol.sid'); res.json({ ok: true }); }); });  app.get('/api/bitacora', requireAuth, requireRole(ROLES.ADMIN), async (req, res) => { try { const [rows] = await pool.query( 'SELECT BitacoraID, UsuarioID, Accion, Detalle, Fecha FROM Bitacora ORDER BY BitacoraID DESC LIMIT 100' ); res.json({ ok: true, data: rows }); } catch (err) { console.error(err); res.status(500).json({ ok: false, error: 'Error al consultar bitácora.' }); } });  // ============================================================================ // MÓDULOS 2, 4, 5: CATÁLOGOS Y PANEL PRINCIPAL // ============================================================================  app.get('/api/catalogos', requireAuth, async (req, res) => { try { const [[especies], [razas], [veterinarios], [servicios], [metodosPago], [vacunas], [config]] = await Promise.all([ pool.query('SELECT EspecieID, Nombre FROM Especie ORDER BY Nombre'), pool.query('SELECT RazaID, EspecieID, Nombre FROM Raza ORDER BY Nombre'), pool.query('SELECT VeterinarioID, EspecialidadID, Nombre, Colegiacion FROM Veterinario WHERE Activo = 1 ORDER BY Nombre'), pool.query('SELECT ServicioID, CategoriaServicioID, Nombre, Precio, DuracionMin FROM Servicio WHERE Activo = 1 ORDER BY Nombre'), pool.query('SELECT MetodoPagoID, Nombre FROM MetodoPago WHERE Activo = 1 ORDER BY MetodoPagoID'), pool.query('SELECT VacunaID, Nombre, IntervaloDias FROM Vacuna WHERE Activo = 1 ORDER BY Nombre'), pool.query('SELECT Parametro, Valor FROM Configuracion') ]); res.json({ ok: true, especies, razas, veterinarios, servicios, metodosPago, vacunas, config }); } catch (err) { console.error(err); res.status(500).json({ ok: false, error: 'Error al cargar catálogos.' }); } });  app.get('/api/dashboard', requireAuth, async (req, res) => { try { const [[citasHoy], [vacunasVencer], [ingresosMes]] = await Promise.all([ pool.query('SELECT * FROM vwCitasDelDia'), pool.query('SELECT * FROM vwVacunasPorVencer LIMIT 20'), pool.query('SELECT * FROM vwIngresosMes LIMIT 6') ]); res.json({ ok: true, citasHoy, vacunasVencer, ingresosMes }); } catch (err) { console.error(err); res.status(500).json({ ok: false, error: 'Error al cargar panel principal.' }); } });  // ============================================================================ // MÓDULO 3: CLIENTES Y MASCOTAS // ============================================================================  app.get('/api/clientes', requireAuth, async (req, res) => { const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''; try { if (q) { const like = `\%${q}%`;
+        await registrarBitacora(pool, user.UsuarioID, 'Inicio de sesion', `Ingreso desde IP ${clientIP}`);
+
+        req.session.user = {
+          UsuarioID: user.UsuarioID,
+          RolID: user.RolID,
+          RolNombre: user.RolNombre,
+          Nombre: user.Nombre,
+          Email: user.Email
+        };
+
+        res.json({ ok: true, user: req.session.user });
+      } catch (dbErr) {
+        console.error(dbErr);
+        res.status(500).json({ ok: false, error: 'Error interno al registrar auditoría.' });
+      }
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ ok: false, error: 'Error interno del servidor.' });
+  }
+});
+
+app.get('/api/me', requireAuth, (req, res) => {
+  res.json({ ok: true, user: req.session.user });
+});
+
+app.post('/api/logout', requireAuth, async (req, res) => {
+  const uid = req.session.user.UsuarioID;
+  try {
+    await registrarBitacora(pool, uid, 'Cierre de sesion', 'Salida del sistema');
+  } catch (err) {
+    console.error(err);
+  }
+  req.session.destroy(() => {
+    res.clearCookie('vetcontrol.sid');
+    res.json({ ok: true });
+  });
+});
+
+app.get('/api/bitacora', requireAuth, requireRole(ROLES.ADMIN), async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT BitacoraID, UsuarioID, Accion, Detalle, Fecha FROM Bitacora ORDER BY BitacoraID DESC LIMIT 100'
+    );
+    res.json({ ok: true, data: rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ ok: false, error: 'Error al consultar bitácora.' });
+  }
+});
+
+// ============================================================================
+// MÓDULOS 2, 4, 5: CATÁLOGOS Y PANEL PRINCIPAL
+// ============================================================================
+
+app.get('/api/catalogos', requireAuth, async (req, res) => {
+  try {
+    const [[especies], [razas], [veterinarios], [servicios], [metodosPago], [vacunas], [config]] = await Promise.all([
+      pool.query('SELECT EspecieID, Nombre FROM Especie ORDER BY Nombre'),
+      pool.query('SELECT RazaID, EspecieID, Nombre FROM Raza ORDER BY Nombre'),
+      pool.query('SELECT VeterinarioID, EspecialidadID, Nombre, Colegiacion FROM Veterinario WHERE Activo = 1 ORDER BY Nombre'),
+      pool.query('SELECT ServicioID, CategoriaServicioID, Nombre, Precio, DuracionMin FROM Servicio WHERE Activo = 1 ORDER BY Nombre'),
+      pool.query('SELECT MetodoPagoID, Nombre FROM MetodoPago WHERE Activo = 1 ORDER BY MetodoPagoID'),
+      pool.query('SELECT VacunaID, Nombre, IntervaloDias FROM Vacuna WHERE Activo = 1 ORDER BY Nombre'),
+      pool.query('SELECT Parametro, Valor FROM Configuracion')
+    ]);
+    res.json({ ok: true, especies, razas, veterinarios, servicios, metodosPago, vacunas, config });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ ok: false, error: 'Error al cargar catálogos.' });
+  }
+});
+
+app.get('/api/dashboard', requireAuth, async (req, res) => {
+  try {
+    const [[citasHoy], [vacunasVencer], [ingresosMes]] = await Promise.all([
+      pool.query('SELECT * FROM vwCitasDelDia'),
+      pool.query('SELECT * FROM vwVacunasPorVencer LIMIT 20'),
+      pool.query('SELECT * FROM vwIngresosMes LIMIT 6')
+    ]);
+    res.json({ ok: true, citasHoy, vacunasVencer, ingresosMes });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ ok: false, error: 'Error al cargar panel principal.' });
+  }
+});
+
+// ============================================================================
+// MÓDULO 3: CLIENTES Y MASCOTAS
+// ============================================================================
+
+app.get('/api/clientes', requireAuth, async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  try {
+    if (q) {
+      const like = `%${q}%`;
       const [rows] = await pool.query(
         'SELECT * FROM Cliente WHERE Activo = 1 AND (Nombre LIKE ? OR Identidad LIKE ? OR Celular LIKE ?) ORDER BY Nombre LIMIT 50',
         [like, like, like]
@@ -199,7 +324,7 @@ app.post('/api/clientes', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION)
         Comentarios ? String(Comentarios).trim().slice(0, 255) : null
       ]
     );
-    await registrarBitacora(pool, req.session.user.UsuarioID, 'Cliente creado', `ClienteID ${result.insertId}:${Nombre.trim()}`);
+    await registrarBitacora(pool, req.session.user.UsuarioID, 'Cliente creado', `ClienteID ${result.insertId}: ${Nombre.trim()}`);
     res.status(201).json({ ok: true, ClienteID: result.insertId });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
@@ -250,7 +375,7 @@ app.post('/api/mascotas', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION,
         Observaciones ? String(Observaciones).trim().slice(0, 255) : null
       ]
     );
-    await registrarBitacora(pool, req.session.user.UsuarioID, 'Mascota creada', `MascotaID ${result.insertId}:${Nombre.trim()}`);
+    await registrarBitacora(pool, req.session.user.UsuarioID, 'Mascota creada', `MascotaID ${result.insertId}: ${Nombre.trim()}`);
     res.status(201).json({ ok: true, MascotaID: result.insertId });
   } catch (err) {
     console.error(err);
@@ -283,7 +408,7 @@ app.get('/api/mascotas/:id/historial', requireAuth, async (req, res) => {
 });
 
 // ============================================================================
-// MÓDULO 6: AGENDA DE CITAS (Protegido por trgInsertCita / trgUpdateCita)
+// MÓDULO 6: AGENDA DE CITAS
 // ============================================================================
 
 app.get('/api/citas', requireAuth, async (req, res) => {
@@ -375,7 +500,7 @@ app.patch('/api/citas/:id/cancelar', requireAuth, requireRole(ROLES.ADMIN, ROLES
     if (result.affectedRows === 0) {
       return res.status(400).json({ ok: false, error: 'Solo se pueden cancelar citas en estado Pendiente.' });
     }
-    await registrarBitacora(pool, req.session.user.UsuarioID, 'Cita cancelada', `CitaID ${citaID}:${razon}`);
+    await registrarBitacora(pool, req.session.user.UsuarioID, 'Cita cancelada', `CitaID ${citaID}: ${razon}`);
     res.json({ ok: true });
   } catch (err) {
     console.error(err);
@@ -384,7 +509,7 @@ app.patch('/api/citas/:id/cancelar', requireAuth, requireRole(ROLES.ADMIN, ROLES
 });
 
 // ============================================================================
-// MÓDULO 7 Y 8: ATENCIÓN CLÍNICA Y COBROS (trgInsertAtencion + trgInsertPago)
+// MÓDULO 7 Y 8: ATENCIÓN CLÍNICA Y COBROS
 // ============================================================================
 
 app.post('/api/atenciones', requireAuth, requireRole(ROLES.ADMIN, ROLES.VETERINARIO), async (req, res) => {
@@ -423,7 +548,7 @@ app.post('/api/atenciones', requireAuth, requireRole(ROLES.ADMIN, ROLES.VETERINA
       );
     }
 
-    await registrarBitacora(conn, req.session.user.UsuarioID, 'Atencion registrada', `AtencionID ${atencionID} de CitaID${CitaID}`);
+    await registrarBitacora(conn, req.session.user.UsuarioID, 'Atencion registrada', `AtencionID ${atencionID} de CitaID ${CitaID}`);
     await conn.commit();
     res.status(201).json({ ok: true, AtencionID: atencionID });
   } catch (err) {
@@ -442,7 +567,6 @@ app.post('/api/pagos', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION), a
   }
 
   try {
-    // El trigger trgInsertPago calcula automáticamente SubTotal, ISV y Total
     const [result] = await pool.query(
       `INSERT INTO Pago (AtencionID, ClienteID, MetodoPagoID, Fecha, Estado, UsuarioIngresa, Comentarios)
        VALUES (?, ?, ?, NOW(), 'NOR', ?, ?)`,
@@ -467,6 +591,14 @@ app.post('/api/pagos', requireAuth, requireRole(ROLES.ADMIN, ROLES.RECEPCION), a
   }
 });
 
+// Fallback SPA para rutas web no-API
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ ok: false, error: 'Endpoint no encontrado.' });
+  }
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
 // Manejador global de errores
 app.use((err, req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
@@ -476,7 +608,8 @@ app.use((err, req, res, next) => {
   res.status(500).json({ ok: false, error: 'Error interno del servidor.' });
 });
 
+const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 3000);
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`VETCONTROL API activa en http://127.0.0.1:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`VETCONTROL API escuchando en http://${HOST}:${PORT} (Dominio: ${process.env.APP_DOMAIN})`);
 });
